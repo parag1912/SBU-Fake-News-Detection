@@ -1,0 +1,34 @@
+# Secrets and API keys
+.streamlit/secrets.toml
+.env
+*.env
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Database files (may contain user data)
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Claude Code configuration
+.claude/
+
+# OS files
+.DS_Store
+Thumbs.db
