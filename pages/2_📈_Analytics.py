@@ -9,7 +9,83 @@ from wordcloud import WordCloud
 import matplotlib.pyplot as plt
 from collections import Counter
 import re
-import database as db
+import requests 
+import time 
+import database as db 
+from Home import perform_full_analysis 
+import os
+from dotenv import load_dotenv
+
+load_dotenv() # Load environment variables
+
+# --- NEW Newsdata.io Fetching Function ---
+# NOTE: The API key is now fetched from the environment variable "NewsAPI_KEY"
+NEWS_API_KEY = os.getenv("NewsAPI_KEY") 
+
+@st.cache_data(ttl=3600, show_spinner="Fetching news links...") # Cache news links for 1 hour
+def fetch_top_headlines(api_key, num_links=10):
+    """
+    Fetches top news article links using the Newsdata.io API 
+    with specific US, English, and Politics criteria.
+    """
+    if not api_key:
+        st.error("API Key not found. Please ensure 'NewsAPI_KEY' is set in your environment variables.")
+        return []
+        
+    url = "https://newsdata.io/api/1/latest"
+    links = []
+
+    # Define the parameters for the API request
+    params = {
+        "apikey": api_key,
+        "country": "us",
+        "language": "en",
+        "category": "politics"
+    }
+
+    # Send a GET request to the API
+    try:
+        response = requests.get(url, params=params, timeout=10)
+        response.raise_for_status() # Raise an HTTPError for bad responses (4xx or 5xx)
+        
+        # Parse the JSON response
+        data = response.json()
+        
+        # Extract the links, limiting to the first num_links
+        for article in data.get("results", [])[:num_links]:
+            links.append(article.get("link"))
+            
+        return links
+        
+    except requests.exceptions.RequestException as e:
+        st.error(f"Error fetching news from Newsdata.io: {e}")
+        return []
+
+# Initialize database and load data
+@st.cache_data(ttl=60)
+def load_data():
+    """Load all articles from SQLite database"""
+    df = db.get_all_articles()
+    if not df.empty:
+        df['Date'] = pd.to_datetime(df['Date'], errors='coerce')
+        df['Article_Length'] = df['Article'].str.len()
+        df['Word_Count'] = df['Article'].str.split().str.len()
+    return df
+
+@st.cache_data(ttl=300)
+def load_training_data():
+    """Load and combine training dataset for model insights"""
+    try:
+        dfs = []
+        for i in range(1, 9):
+            df = pd.read_csv(f'dataset/Lemm_df_part_{i}.csv', encoding='latin-1')
+            dfs.append(df)
+        training_df = pd.concat(dfs, ignore_index=True)
+        training_df = training_df.dropna()
+        return training_df
+    except Exception as e:
+        st.warning(f"Could not load training data: {e}")
+        return pd.DataFrame()
 
 # Page configuration
 st.set_page_config(
@@ -41,31 +117,73 @@ st.markdown("""
 st.title('📈 Fake News Detection Analytics Dashboard')
 st.markdown('**Interactive insights into fake news detection patterns and model performance**')
 
-# Initialize database and load data
-@st.cache_data(ttl=60)
-def load_data():
-    """Load all articles from SQLite database"""
-    df = db.get_all_articles()
-    if not df.empty:
-        df['Date'] = pd.to_datetime(df['Date'], errors='coerce')
-        df['Article_Length'] = df['Article'].str.len()
-        df['Word_Count'] = df['Article'].str.split().str.len()
-    return df
+# --- BUTTON SECTION: Added Here ---
+st.header("🤖 Automated Daily News Analysis")
+st.markdown("Click the button below to fetch and analyze the top 10 current headlines, adding the results to the dashboard.")
 
-@st.cache_data(ttl=300)
-def load_training_data():
-    """Load and combine training dataset for model insights"""
-    try:
-        dfs = []
-        for i in range(1, 9):
-            df = pd.read_csv(f'dataset/Lemm_df_part_{i}.csv', encoding='latin-1')
-            dfs.append(df)
-        training_df = pd.concat(dfs, ignore_index=True)
-        training_df = training_df.dropna()
-        return training_df
-    except Exception as e:
-        st.warning(f"Could not load training data: {e}")
-        return pd.DataFrame()
+col_button, col_spacer = st.columns([1, 4])
+
+with col_button:
+    # Initialize session state for the button trigger
+    if 'run_auto_analysis' not in st.session_state:
+        st.session_state['run_auto_analysis'] = False
+        
+    # The Button to Trigger Fetch and Analysis
+    if st.button("Fetch & Analyze Top 10 Headlines", type="primary", use_container_width=True):
+        st.session_state['run_auto_analysis'] = True
+        st.rerun() # Trigger rerun to start analysis logic below
+
+st.markdown('---')
+
+# --- ANALYSIS EXECUTION LOGIC ---
+if st.session_state.get('run_auto_analysis'):
+    
+    st.subheader("Automated Analysis in Progress...")
+    
+    # 1. Fetch Links
+    top_links = fetch_top_headlines(NEWS_API_KEY)
+    
+    if top_links:
+        total_links = len(top_links)
+        st.toast(f"Found {total_links} links. Starting analysis...")
+        
+        # 2. Progress and Status Indicators
+        progress_bar = st.progress(0, text="Analysis 0% complete...")
+        
+        with st.status("Analyzing news articles...", expanded=True) as status:
+            analysis_count = 0
+            
+            for i, link in enumerate(top_links):
+                # 3. Perform Analysis (Link is confirmed, so is_link=True)
+                status.write(f"({i+1}/{total_links}) 🔍 **Analyzing Link**: `{link}`")
+                
+                try:
+                    # Call the display-free pipeline from home.py
+                    classification = perform_full_analysis(link, is_link=True) 
+                    
+                    # Update status message with result
+                    icon = "🚨" if classification.lower() == 'fake' else "✅"
+                    status.write(f"({i+1}/{total_links}) {icon} **Result:** `{classification}` for `{link}`")
+                    analysis_count += 1
+                except Exception as e:
+                    status.error(f"Failed to analyze {link}: {e}")
+
+                # Update Progress Bar
+                progress_percentage = (i + 1) / total_links
+                progress_bar.progress(progress_percentage, text=f"Analysis {progress_percentage*100:.0f}% complete...")
+
+        # 4. Final Cleanup
+        progress_bar.empty()
+        status.update(label=f"Analysis Complete! {analysis_count} articles processed.", state="complete", expanded=False)
+        st.toast(f"Automated analysis finished. {analysis_count} new entries added to the database!")
+        
+        # Reset the state and force a rerun to reload data for analytics charts
+        st.session_state['run_auto_analysis'] = False
+        st.cache_data.clear() # Clear data cache to force reload of load_data()
+        st.rerun()
+    else:
+        st.error("No links fetched. Please check your News API key or connection.")
+    st.session_state['run_auto_analysis'] = False # Ensure it doesn't run again until button is pressed
 
 # Load data
 df = load_data()
